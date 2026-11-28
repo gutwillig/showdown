@@ -1,10 +1,12 @@
 /**
  * Draft Roster Component
- * Interactive position-based roster builder with 3-column grid layout
- * Rows: OF/OF/OF, 1B/2B/3B, SS/C/DH, then Pitcher
+ * Exhibition-style roster builder with position validation
+ * Uses PlayerTile cards, tab-based interface (pitcher first), and dugout layout
  */
 
 import { useState, useMemo } from 'react';
+import { Search, Dices, ChevronUp, ChevronDown, X, ArrowRight } from 'lucide-react';
+import { PlayerTile } from './PlayerTile';
 import type { PitcherCard, HitterCard, CardsData } from '../data/types';
 import type { Roster } from '../multiplayer/protocol';
 
@@ -14,80 +16,42 @@ interface DraftRosterProps {
   onSurpriseMe: () => { pitcher: PitcherCard; lineup: HitterCard[] };
 }
 
-type Position = 'P' | 'C' | '1B' | '2B' | 'SS' | '3B' | 'OF1' | 'OF2' | 'OF3' | 'DH';
+type FieldPosition = 'C' | '1B' | '2B' | 'SS' | '3B' | 'OF1' | 'OF2' | 'OF3' | 'DH';
 
-// Simplified grid layout - 3 columns
-const ROSTER_LAYOUT: { position: Position; label: string }[][] = [
-  [
-    { position: 'OF1', label: 'Outfield' },
-    { position: 'OF2', label: 'Outfield' },
-    { position: 'OF3', label: 'Outfield' },
-  ],
-  [
-    { position: '1B', label: 'First Base' },
-    { position: '2B', label: 'Second Base' },
-    { position: '3B', label: 'Third Base' },
-  ],
-  [
-    { position: 'SS', label: 'Shortstop' },
-    { position: 'C', label: 'Catcher' },
-    { position: 'DH', label: 'Designated Hitter' },
-  ],
-];
+const FIELD_POSITIONS: FieldPosition[] = ['C', '1B', '2B', 'SS', '3B', 'OF1', 'OF2', 'OF3', 'DH'];
 
-// Position filter options
-const POSITION_FILTERS = [
-  { value: 'ALL', label: 'All' },
-  { value: 'P', label: 'P' },
-  { value: 'C', label: 'C' },
-  { value: 'IF', label: 'IF' },
-  { value: 'OF', label: 'OF' },
-  { value: 'DH', label: 'DH' }
-];
-
-// Get primary position from hitter (first in positions array, or infer from name/fallback)
-function getHitterPosition(hitter: HitterCard): string {
-  if (hitter.positions && hitter.positions.length > 0) {
-    return hitter.positions[0];
+// Map player positions to field slots they can fill
+function getMatchingSlots(playerPositions: string[]): FieldPosition[] {
+  const matchingSlots: FieldPosition[] = [];
+  for (const pos of playerPositions) {
+    // Outfielders (LF, CF, RF, OF) can fill any OF slot
+    if (['LF', 'CF', 'RF', 'OF'].includes(pos)) {
+      if (!matchingSlots.includes('OF1')) matchingSlots.push('OF1');
+      if (!matchingSlots.includes('OF2')) matchingSlots.push('OF2');
+      if (!matchingSlots.includes('OF3')) matchingSlots.push('OF3');
+    } else if (['1B', '2B', '3B', 'SS', 'C'].includes(pos)) {
+      if (!matchingSlots.includes(pos as FieldPosition)) matchingSlots.push(pos as FieldPosition);
+    }
   }
-  // Fallback - return generic position based on any data we have
-  return 'DH';
+  // Everyone can play DH as fallback
+  if (!matchingSlots.includes('DH')) matchingSlots.push('DH');
+  return matchingSlots;
 }
 
-// Check if hitter matches position filter
-function matchesPositionFilter(hitter: HitterCard, filter: string): boolean {
-  const pos = getHitterPosition(hitter);
-
-  if (filter === 'ALL' || filter === 'H') return true;
-  if (filter === 'IF') return ['1B', '2B', 'SS', '3B', 'C'].includes(pos);
-  if (filter === 'OF') return ['LF', 'CF', 'RF', 'OF'].includes(pos);
-  return pos === filter;
+// Get display label for position
+function getPositionLabel(pos: FieldPosition): string {
+  if (pos.startsWith('OF')) return 'OF';
+  return pos;
 }
 
 export function DraftRoster({ cards, onSubmit, onSurpriseMe }: DraftRosterProps) {
-  // Position slots state
-  const [slots, setSlots] = useState<Record<Position, PitcherCard | HitterCard | null>>({
-    P: null,
-    C: null,
-    '1B': null,
-    '2B': null,
-    SS: null,
-    '3B': null,
-    OF1: null,
-    OF2: null,
-    OF3: null,
-    DH: null
-  });
-
-  // Batting order (just the 9 hitters in order)
-  const [battingOrder, setBattingOrder] = useState<Position[]>([]);
-
-  // Filters
-  const [positionFilter, setPositionFilter] = useState<string>('ALL');
-  const [teamFilter, setTeamFilter] = useState<string>('');
+  const [selectedPitcher, setSelectedPitcher] = useState<PitcherCard | null>(null);
+  const [selectedHitters, setSelectedHitters] = useState<{ hitter: HitterCard; position: FieldPosition }[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
+  const [teamFilter, setTeamFilter] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'rating' | 'name' | 'power'>('rating');
+  const [draftTab, setDraftTab] = useState<'pitcher' | 'hitters'>('pitcher');
 
-  // Get unique teams
   const teams = useMemo(() => {
     const teamSet = new Set<string>();
     cards.pitchers.forEach(p => teamSet.add(p.team));
@@ -95,435 +59,276 @@ export function DraftRoster({ cards, onSubmit, onSurpriseMe }: DraftRosterProps)
     return Array.from(teamSet).sort();
   }, [cards]);
 
-  // Get selected player IDs
-  const selectedIds = useMemo(() => {
-    return new Set(
-      Object.values(slots)
-        .filter((p): p is PitcherCard | HitterCard => p !== null)
-        .map(p => p.id)
-    );
-  }, [slots]);
+  // Track which positions are filled
+  const filledPositions = useMemo(() => {
+    return new Set(selectedHitters.map(h => h.position));
+  }, [selectedHitters]);
 
-  // Filter available players
-  const availablePlayers = useMemo(() => {
-    const players: (PitcherCard | HitterCard)[] = [];
+  // Get available positions for a hitter
+  const getAvailablePositions = (hitter: HitterCard): FieldPosition[] => {
+    const playerPositions = hitter.positions && hitter.positions.length > 0
+      ? hitter.positions
+      : ['DH'];
+    const matchingSlots = getMatchingSlots(playerPositions);
+    return matchingSlots.filter(slot => !filledPositions.has(slot));
+  };
 
-    // Add pitchers if filter allows
-    if (positionFilter === 'ALL' || positionFilter === 'P') {
-      cards.pitchers.forEach(p => {
-        if (!selectedIds.has(p.id)) {
-          const matchesSearch = p.name.toLowerCase().includes(searchTerm.toLowerCase());
-          const matchesTeam = !teamFilter || p.team === teamFilter;
-          if (matchesSearch && matchesTeam) players.push(p);
-        }
-      });
-    }
+  // Check if a hitter can be picked
+  const canPickHitter = (hitter: HitterCard): boolean => {
+    if (selectedHitters.find(h => h.hitter.id === hitter.id)) return false;
+    return getAvailablePositions(hitter).length > 0;
+  };
 
-    // Add hitters if filter allows (not just pitchers)
-    if (positionFilter !== 'P') {
-      cards.hitters.forEach(h => {
-        if (!selectedIds.has(h.id)) {
-          const matchesSearch = h.name.toLowerCase().includes(searchTerm.toLowerCase());
-          const matchesTeam = !teamFilter || h.team === teamFilter;
-          const matchesPosition = positionFilter === 'ALL' || matchesPositionFilter(h, positionFilter);
-          if (matchesSearch && matchesTeam && matchesPosition) players.push(h);
-        }
-      });
-    }
+  // Find first available position for a hitter
+  const findAvailablePosition = (hitter: HitterCard): FieldPosition | null => {
+    const available = getAvailablePositions(hitter);
+    return available.length > 0 ? available[0] : null;
+  };
 
-    // Sort by stat
-    return players.sort((a, b) => {
-      const statA = 'control' in a ? a.control : a.onBase;
-      const statB = 'control' in b ? b.control : b.onBase;
-      return statB - statA;
-    });
-  }, [cards, selectedIds, positionFilter, teamFilter, searchTerm]);
+  const filteredPitchers = useMemo(() => {
+    const q = searchTerm.toLowerCase();
+    return cards.pitchers
+      .filter(p => p.name.toLowerCase().includes(q) && (!teamFilter || p.team === teamFilter))
+      .sort((a, b) => sortBy === 'name' ? a.name.localeCompare(b.name)
+        : sortBy === 'power' ? b.realStats.kPct - a.realStats.kPct
+        : b.control - a.control || a.realStats.era - b.realStats.era);
+  }, [cards.pitchers, searchTerm, teamFilter, sortBy]);
 
-  // Map player positions to roster slot positions
-  const getMatchingSlots = (playerPositions: string[]): Position[] => {
-    const matchingSlots: Position[] = [];
-    for (const pos of playerPositions) {
-      // Outfielders (LF, CF, RF, OF) can fill any OF slot
-      if (['LF', 'CF', 'RF', 'OF'].includes(pos)) {
-        if (!matchingSlots.includes('OF1')) matchingSlots.push('OF1');
-        if (!matchingSlots.includes('OF2')) matchingSlots.push('OF2');
-        if (!matchingSlots.includes('OF3')) matchingSlots.push('OF3');
-      } else if (['1B', '2B', '3B', 'SS', 'C', 'DH'].includes(pos)) {
-        if (!matchingSlots.includes(pos as Position)) matchingSlots.push(pos as Position);
+  const filteredHitters = useMemo(() => {
+    const q = searchTerm.toLowerCase();
+    return cards.hitters
+      .filter(h => h.name.toLowerCase().includes(q) && (!teamFilter || h.team === teamFilter))
+      .sort((a, b) => sortBy === 'name' ? a.name.localeCompare(b.name)
+        : sortBy === 'power' ? b.realStats.hr - a.realStats.hr
+        : b.onBase - a.onBase || b.realStats.obp - a.realStats.obp);
+  }, [cards.hitters, searchTerm, teamFilter, sortBy]);
+
+  const handleSelectPitcher = (pitcher: PitcherCard) => {
+    setSelectedPitcher(pitcher);
+    if (selectedHitters.length < 9) setDraftTab('hitters');
+  };
+
+  const handleToggleHitter = (hitter: HitterCard) => {
+    const existing = selectedHitters.find(h => h.hitter.id === hitter.id);
+    if (existing) {
+      // Remove hitter
+      setSelectedHitters(selectedHitters.filter(h => h.hitter.id !== hitter.id));
+    } else if (selectedHitters.length < 9) {
+      // Add hitter with position
+      const position = findAvailablePosition(hitter);
+      if (position) {
+        setSelectedHitters([...selectedHitters, { hitter, position }]);
       }
     }
-    // Everyone can play DH
-    if (!matchingSlots.includes('DH')) matchingSlots.push('DH');
-    return matchingSlots;
   };
 
-  // Check if a player can fill any empty slot
-  const canPlayerBePicked = (player: PitcherCard | HitterCard): boolean => {
-    return findEmptySlot(player) !== null;
+  const handleMoveHitter = (index: number, direction: 'up' | 'down') => {
+    const next = [...selectedHitters];
+    const swap = direction === 'up' ? index - 1 : index + 1;
+    if (swap >= 0 && swap < next.length) {
+      [next[index], next[swap]] = [next[swap], next[index]];
+      setSelectedHitters(next);
+    }
   };
 
-  // Find empty slot for a player - ONLY positions they can play
-  const findEmptySlot = (player: PitcherCard | HitterCard): Position | null => {
-    if ('control' in player) {
-      return slots.P === null ? 'P' : null;
-    } else {
-      const hitter = player as HitterCard;
+  const handleRemoveHitter = (index: number) => {
+    setSelectedHitters(selectedHitters.filter((_, i) => i !== index));
+  };
+
+  const handleSurpriseMe = () => {
+    const randomRoster = onSurpriseMe();
+    setSelectedPitcher(randomRoster.pitcher);
+
+    // Assign positions to random lineup respecting position constraints
+    const newSelectedHitters: { hitter: HitterCard; position: FieldPosition }[] = [];
+    const usedPositions = new Set<FieldPosition>();
+
+    for (const hitter of randomRoster.lineup) {
       const playerPositions = hitter.positions && hitter.positions.length > 0
         ? hitter.positions
         : ['DH'];
-
-      // Only allow slots that match the player's position(s)
       const matchingSlots = getMatchingSlots(playerPositions);
-      for (const pos of matchingSlots) {
-        if (slots[pos] === null) return pos;
+      const availableSlot = matchingSlots.find(slot => !usedPositions.has(slot));
+
+      if (availableSlot) {
+        newSelectedHitters.push({ hitter, position: availableSlot });
+        usedPositions.add(availableSlot);
       }
-
-      // No matching slot available - cannot pick this player
-      return null;
     }
+
+    setSelectedHitters(newSelectedHitters);
+    setDraftTab('hitters');
   };
 
-  // Pick a player
-  const handlePickPlayer = (player: PitcherCard | HitterCard) => {
-    const emptySlot = findEmptySlot(player);
-    if (!emptySlot) return;
-
-    setSlots(prev => ({ ...prev, [emptySlot]: player }));
-
-    // Add to batting order if hitter
-    if (!('control' in player)) {
-      setBattingOrder(prev => [...prev, emptySlot]);
-    }
-  };
-
-  // Clear a slot
-  const handleClearSlot = (position: Position) => {
-    setSlots(prev => ({ ...prev, [position]: null }));
-    setBattingOrder(prev => prev.filter(p => p !== position));
-  };
-
-  // Reorder batting order
-  const handleReorderBatter = (fromIndex: number, toIndex: number) => {
-    if (toIndex < 0 || toIndex >= battingOrder.length) return;
-    const newOrder = [...battingOrder];
-    const [moved] = newOrder.splice(fromIndex, 1);
-    newOrder.splice(toIndex, 0, moved);
-    setBattingOrder(newOrder);
-  };
-
-  // Auto-order lineup by onBase
-  const handleAutoOrder = () => {
-    const orderedPositions = [...battingOrder].sort((a, b) => {
-      const playerA = slots[a] as HitterCard | null;
-      const playerB = slots[b] as HitterCard | null;
-      if (!playerA || !playerB) return 0;
-      return playerB.onBase - playerA.onBase;
-    });
-    setBattingOrder(orderedPositions);
-  };
-
-  // Handle surprise me
-  const handleSurpriseMe = () => {
-    const randomRoster = onSurpriseMe();
-
-    // Set hitters to positions
-    const newSlots: Record<Position, PitcherCard | HitterCard | null> = {
-      P: randomRoster.pitcher,
-      C: randomRoster.lineup[0],
-      '1B': randomRoster.lineup[1],
-      '2B': randomRoster.lineup[2],
-      SS: randomRoster.lineup[3],
-      '3B': randomRoster.lineup[4],
-      OF1: randomRoster.lineup[5],
-      OF2: randomRoster.lineup[6],
-      OF3: randomRoster.lineup[7],
-      DH: randomRoster.lineup[8]
-    };
-    setSlots(newSlots);
-    setBattingOrder(['C', '1B', '2B', 'SS', '3B', 'OF1', 'OF2', 'OF3', 'DH']);
-  };
-
-
-  // Submit roster
   const handleSubmit = () => {
-    const pitcher = slots.P as PitcherCard | null;
-    if (!pitcher) return;
-
-    const lineup: HitterCard[] = battingOrder
-      .map(pos => slots[pos] as HitterCard)
-      .filter((h): h is HitterCard => h !== null);
-
-    if (lineup.length !== 9) return;
-
-    onSubmit({ pitcher, lineup });
+    if (!selectedPitcher || selectedHitters.length !== 9) return;
+    const roster: Roster = {
+      pitcher: selectedPitcher,
+      lineup: selectedHitters.map(h => h.hitter)
+    };
+    onSubmit(roster);
   };
 
-  const filledCount = Object.values(slots).filter(p => p !== null).length;
-  const isComplete = filledCount === 10 && battingOrder.length === 9;
-
-  const isPitcher = (player: PitcherCard | HitterCard): player is PitcherCard => 'control' in player;
+  const isRosterComplete = !!selectedPitcher && selectedHitters.length === 9;
+  const list = draftTab === 'pitcher' ? filteredPitchers : filteredHitters;
 
   return (
-    <div className="draft-roster">
-      <div className="draft-main">
-      {/* Left Panel - Available Players */}
-      <section className="draft-pool">
-        <div className="draft-pool-header">
-          <h2>Available Players</h2>
-          <span className="draft-pool-count">{availablePlayers.length} cards</span>
+    <div className="draft">
+      <div className="draft-hero" style={{ padding: '1rem clamp(1rem, 3vw, 2rem) 0.5rem' }}>
+        <div className="draft-title-row">
+          <h1 style={{ fontSize: 'clamp(1.8rem, 4vw, 2.8rem)' }}>Build your roster</h1>
         </div>
-
-        <div className="draft-pool-filters">
-          <div className="draft-position-filters">
-            {POSITION_FILTERS.map(f => (
-              <button
-                key={f.value}
-                className={`draft-pos-btn ${positionFilter === f.value ? 'active' : ''}`}
-                onClick={() => setPositionFilter(f.value)}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="draft-pool-filters">
-          <input
-            type="text"
-            className="draft-search"
-            placeholder="Search player, team, or position..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-          />
-          <select
-            className="draft-filter"
-            value={teamFilter}
-            onChange={(e) => setTeamFilter(e.target.value)}
-          >
-            <option value="">All Teams</option>
-            {teams.map(team => (
-              <option key={team} value={team}>{team}</option>
-            ))}
-          </select>
-        </div>
-
-        <div className="draft-pool-cards">
-          {availablePlayers.length === 0 ? (
-            <div className="draft-no-results">
-              <div className="draft-no-results-title">No cards match</div>
-              <div className="draft-no-results-hint">Try adjusting your filters</div>
-            </div>
-          ) : (
-            availablePlayers.map(player => {
-              const displayPos = isPitcher(player) ? 'P' : getHitterPosition(player);
-              const canPick = canPlayerBePicked(player);
-              return (
-              <div
-                key={player.id}
-                className={`draft-card ${isPitcher(player) ? 'pitcher' : 'hitter'} ${!canPick ? 'disabled' : ''}`}
-                onClick={() => canPick && handlePickPlayer(player)}
-              >
-                <div className="draft-card-header">
-                  <span className="draft-card-pos">{displayPos}</span>
-                  <span className="draft-card-team">{player.team}</span>
-                </div>
-                <div className="draft-card-photo">
-                  <span className="draft-card-stat-large">
-                    {isPitcher(player) ? player.control : player.onBase}
-                  </span>
-                </div>
-                <div className="draft-card-name">{player.name}</div>
-                <div className="draft-card-stat-label">
-                  {isPitcher(player) ? 'CONTROL' : 'ON-BASE'}
-                </div>
-                <div className="draft-card-footer">
-                  <span className="draft-card-sub">
-                    {isPitcher(player)
-                      ? `IP ${player.ip} · ${player.throws}HP`
-                      : `SPD ${player.speed || '-'} · ${player.bats}`
-                    }
-                  </span>
-                </div>
-              </div>
-              );
-            })
-          )}
-        </div>
-      </section>
-
-      {/* Right Panel - Your Roster */}
-      <section className="draft-roster-panel">
-        <div className="draft-roster-header">
-          <h2>Your Roster</h2>
-          <span className="draft-roster-hint">Click a slot to release</span>
-        </div>
-
-        <div className="draft-field-grid">
-          {/* 3 rows of fielding positions */}
-          {ROSTER_LAYOUT.map((row, rowIdx) => (
-            <div key={rowIdx} className="draft-position-row">
-              {row.map(({ position, label }) => (
-                <RosterSlot
-                  key={position}
-                  position={position}
-                  label={label}
-                  player={slots[position] as HitterCard | null}
-                  onClear={() => handleClearSlot(position)}
-                />
-              ))}
-            </div>
-          ))}
-
-          {/* Pitcher row - centered */}
-          <div className="draft-position-row draft-pitcher-row">
-            <RosterSlot
-              position="P"
-              label="Pitcher"
-              player={slots.P}
-              onClear={() => handleClearSlot('P')}
-              isPitcher
-            />
-          </div>
-        </div>
-
-        <div className="draft-status">
-          <span className="draft-status-text">
-            {filledCount < 10
-              ? `Select ${10 - filledCount} more player${10 - filledCount !== 1 ? 's' : ''}`
-              : 'Roster complete! Set your batting order below.'
-            }
-          </span>
-          <span className={`draft-status-tag ${isComplete ? 'complete' : ''}`}>
-            {filledCount}/10
-          </span>
-        </div>
-      </section>
       </div>
 
-      {/* Bottom - Batting Order (Sticky) */}
-      <section className="draft-lineup">
-        <div className="draft-lineup-header">
-          <h2>Batting Order</h2>
-          <span className="draft-lineup-hint">Drag to reorder</span>
-          <button className="draft-auto-order" onClick={handleAutoOrder}>
-            Auto order
-          </button>
-          <button className="draft-surprise" onClick={handleSurpriseMe}>
-            Surprise Me
-          </button>
-        </div>
+      <div className="draft-body">
+        <section className="pool" aria-label="Player pool">
+          <div className="pool-tabs" role="tablist">
+            <button role="tab" aria-selected={draftTab === 'pitcher'} className={draftTab === 'pitcher' ? 'is-active' : ''} onClick={() => setDraftTab('pitcher')}>
+              Starting pitcher <em>{selectedPitcher ? 1 : 0}/1</em>
+            </button>
+            <button role="tab" aria-selected={draftTab === 'hitters'} className={draftTab === 'hitters' ? 'is-active' : ''} onClick={() => setDraftTab('hitters')}>
+              Lineup <em>{selectedHitters.length}/9</em>
+            </button>
+          </div>
 
-        <div className="draft-lineup-grid">
-          <div className="draft-lineup-pitcher">
-            <div className="draft-lineup-pitcher-label">Starting Pitcher</div>
-            {slots.P ? (
+          <div className="pool-filters">
+            <label className="search">
+              <Search size={16} aria-hidden="true" />
+              <input type="search" placeholder="Search players" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} aria-label="Search players" />
+            </label>
+            <select value={teamFilter} onChange={e => setTeamFilter(e.target.value)} aria-label="Filter by team">
+              <option value="">All teams</option>
+              {teams.map(t => <option key={t} value={t}>{t}</option>)}
+            </select>
+            <select value={sortBy} onChange={e => setSortBy(e.target.value as typeof sortBy)} aria-label="Sort">
+              <option value="rating">{draftTab === 'pitcher' ? 'Best control' : 'Best on-base'}</option>
+              <option value="power">{draftTab === 'pitcher' ? 'Most strikeouts' : 'Most power'}</option>
+              <option value="name">Name A–Z</option>
+            </select>
+            <button className="btn btn-secondary btn-surprise" onClick={handleSurpriseMe}>
+              <Dices size={18} aria-hidden="true" /> Surprise me
+            </button>
+          </div>
+
+          <div className="pool-grid" key={draftTab + teamFilter}>
+            {list.length === 0 && <p className="pool-empty">No players match.</p>}
+            {draftTab === 'pitcher'
+              ? filteredPitchers.map((p, i) => (
+                <PlayerTile
+                  key={p.id}
+                  index={i}
+                  card={p}
+                  type="pitcher"
+                  selected={selectedPitcher?.id === p.id}
+                  slot="SP"
+                  onClick={() => handleSelectPitcher(p)}
+                />
+              ))
+              : filteredHitters.map((h, i) => {
+                const selectedEntry = selectedHitters.find(s => s.hitter.id === h.id);
+                const isSelected = !!selectedEntry;
+                const canPick = canPickHitter(h);
+                const slotIndex = selectedHitters.findIndex(s => s.hitter.id === h.id);
+
+                return (
+                  <PlayerTile
+                    key={h.id}
+                    index={i}
+                    card={h}
+                    type="hitter"
+                    selected={isSelected}
+                    slot={isSelected ? `#${slotIndex + 1}` : undefined}
+                    positionLabel={selectedEntry ? getPositionLabel(selectedEntry.position) : undefined}
+                    disabled={!isSelected && !canPick}
+                    onClick={() => handleToggleHitter(h)}
+                  />
+                );
+              })}
+          </div>
+        </section>
+
+        <aside className="dugout" aria-label="Your roster">
+          <header className="dugout-head">
+            <h2>Your Roster</h2>
+            <span>{(selectedPitcher ? 1 : 0) + selectedHitters.length}/10 signed</span>
+          </header>
+
+          <button type="button" className={`sp-slot ${selectedPitcher ? 'is-filled' : ''}`} onClick={() => setDraftTab('pitcher')}>
+            <span className="slot-label">SP</span>
+            {selectedPitcher ? (
               <>
-                <div className="draft-lineup-pitcher-name">{(slots.P as PitcherCard).name}</div>
-                <div className="draft-lineup-pitcher-stat">
-                  Control {(slots.P as PitcherCard).control} · {(slots.P as PitcherCard).team}
-                </div>
+                <span className="slot-name">{selectedPitcher.name}</span>
+                <span className="slot-meta">{selectedPitcher.team} · Control {selectedPitcher.control}</span>
               </>
             ) : (
-              <div className="draft-lineup-pitcher-empty">Not selected</div>
+              <span className="slot-empty">Pick a starting pitcher</span>
             )}
-          </div>
+          </button>
 
-          <div className="draft-batting-slots">
-            {battingOrder.map((pos, idx) => {
-              const player = slots[pos] as HitterCard | null;
-              if (!player) return null;
+          <ol className="order">
+            {Array.from({ length: 9 }, (_, i) => {
+              const entry = selectedHitters[i];
+              const h = entry?.hitter;
               return (
-                <div key={pos} className="draft-batting-slot">
-                  <div className="draft-batting-slot-header">
-                    <span className="draft-batting-num">{idx + 1}</span>
-                    <span className="draft-batting-pos">{pos}</span>
-                  </div>
-                  <div className="draft-batting-name">{player.name}</div>
-                  <div className="draft-batting-footer">
-                    <span className="draft-batting-team">{player.team}</span>
-                    <span className="draft-batting-stat">{player.onBase}</span>
-                  </div>
-                  <div className="draft-batting-arrows">
-                    <button
-                      className="draft-arrow"
-                      onClick={() => handleReorderBatter(idx, idx - 1)}
-                      disabled={idx === 0}
-                    >
-                      ←
-                    </button>
-                    <button
-                      className="draft-arrow"
-                      onClick={() => handleReorderBatter(idx, idx + 1)}
-                      disabled={idx === battingOrder.length - 1}
-                    >
-                      →
-                    </button>
-                  </div>
-                </div>
+                <li key={h?.id ?? `empty-${i}`} className={h ? 'is-filled' : ''}>
+                  <span className="order-n">{i + 1}</span>
+                  {h ? (
+                    <>
+                      <span className="order-name">
+                        {h.name}
+                        <small>{getPositionLabel(entry.position)} · {h.team}</small>
+                      </span>
+                      <span className="order-ob">{h.onBase}</span>
+                      <span className="order-tools">
+                        <button className="mini-btn" onClick={() => handleMoveHitter(i, 'up')} disabled={i === 0} aria-label={`Move ${h.name} up`}><ChevronUp size={14} /></button>
+                        <button className="mini-btn" onClick={() => handleMoveHitter(i, 'down')} disabled={i === selectedHitters.length - 1} aria-label={`Move ${h.name} down`}><ChevronDown size={14} /></button>
+                        <button className="mini-btn" onClick={() => handleRemoveHitter(i)} aria-label={`Remove ${h.name}`}><X size={14} /></button>
+                      </span>
+                    </>
+                  ) : (
+                    <span className="order-empty">Open slot</span>
+                  )}
+                </li>
               );
             })}
-            {/* Empty slots */}
-            {Array.from({ length: 9 - battingOrder.length }).map((_, idx) => (
-              <div key={`empty-${idx}`} className="draft-batting-slot empty">
-                <div className="draft-batting-slot-header">
-                  <span className="draft-batting-num">{battingOrder.length + idx + 1}</span>
-                </div>
-                <div className="draft-batting-empty">—</div>
-              </div>
+          </ol>
+
+          {/* Position status indicator */}
+          <div className="position-status" style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '0.4rem',
+            padding: '0.75rem 0',
+            borderTop: '1px solid rgba(239,230,208,0.1)',
+            marginTop: '0.5rem'
+          }}>
+            {FIELD_POSITIONS.map(pos => (
+              <span
+                key={pos}
+                style={{
+                  padding: '0.2rem 0.5rem',
+                  borderRadius: '4px',
+                  fontSize: '0.7rem',
+                  fontFamily: 'var(--font-display)',
+                  letterSpacing: '0.08em',
+                  textTransform: 'uppercase',
+                  background: filledPositions.has(pos) ? 'var(--clay)' : 'rgba(239,230,208,0.1)',
+                  color: filledPositions.has(pos) ? '#FBF4E6' : 'var(--text-secondary)',
+                  transition: 'all 0.2s'
+                }}
+              >
+                {getPositionLabel(pos)}
+              </span>
             ))}
           </div>
-        </div>
 
-        <div className="draft-submit">
-          <button
-            className="btn btn-primary btn-large"
-            onClick={handleSubmit}
-            disabled={!isComplete}
-          >
-            Lock Roster
+          <button className="btn btn-primary dugout-cta" onClick={handleSubmit} disabled={!isRosterComplete}>
+            {isRosterComplete
+              ? <>Lock Roster <ArrowRight size={18} aria-hidden="true" /></>
+              : `${!selectedPitcher ? 'Need a starter' : ''}${!selectedPitcher && selectedHitters.length < 9 ? ' · ' : ''}${selectedHitters.length < 9 ? `${9 - selectedHitters.length} more batter${9 - selectedHitters.length === 1 ? '' : 's'}` : ''}`}
           </button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-// Roster Slot Component
-interface RosterSlotProps {
-  position: Position;
-  label: string;
-  player: PitcherCard | HitterCard | null;
-  onClear: () => void;
-  isPitcher?: boolean;
-}
-
-function RosterSlot({ position, label, player, onClear, isPitcher = false }: RosterSlotProps) {
-  // Display position label - for OF slots, just show "OF"
-  const displayPos = position.startsWith('OF') ? 'OF' : position;
-
-  if (!player) {
-    return (
-      <div className="roster-slot empty">
-        <div className="roster-slot-pos">{displayPos}</div>
-        <div className="roster-slot-label">{label}</div>
+        </aside>
       </div>
-    );
-  }
-
-  const stat = isPitcher ? (player as PitcherCard).control : (player as HitterCard).onBase;
-  const statLabel = isPitcher ? 'Control' : 'On-Base';
-
-  return (
-    <div className="roster-slot filled" onClick={onClear}>
-      <div className="roster-slot-header">
-        <span className="roster-slot-pos">{displayPos}</span>
-        <span className="roster-slot-team">{player.team}</span>
-      </div>
-      <div className="roster-slot-name">{player.name}</div>
-      <div className="roster-slot-stat">
-        <span className="roster-slot-stat-value">{stat}</span>
-        <span className="roster-slot-stat-label">{statLabel}</span>
-      </div>
-      <div className="roster-slot-remove">Click to remove</div>
     </div>
   );
 }
