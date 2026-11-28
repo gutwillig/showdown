@@ -656,7 +656,18 @@ kbd {
 .pool-filters select { cursor: pointer; }
 .btn-surprise { padding: 0.55rem 1.1rem; font-size: 0.9rem; }
 
-.pool-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 0.9rem; }
+.pool {
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+.pool-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 0.9rem;
+  padding-bottom: 2rem;
+}
 .pool-empty { color: var(--text-secondary); }
 .tile {
   position: relative;
