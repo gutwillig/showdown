@@ -46,20 +46,10 @@ export function Home({ onSelectSoloMode, onSelectExhibition }: HomeProps) {
       </div>
 
       <div className="mode-grid">
-        {/* Solo Modes */}
+        {/* Solo Mode */}
         <div className="mode-section">
           <h2 className="mode-section-title">Solo Play</h2>
           <div className="mode-cards">
-            <button className="mode-card" onClick={() => onSelectSoloMode('sandbox')}>
-              <div className="mode-icon">1</div>
-              <div className="mode-name">At-Bat</div>
-              <div className="mode-desc">Test matchups one at-bat at a time</div>
-            </button>
-            <button className="mode-card" onClick={() => onSelectSoloMode('halfInning')}>
-              <div className="mode-icon">3</div>
-              <div className="mode-name">Half-Inning</div>
-              <div className="mode-desc">Play through a full half-inning</div>
-            </button>
             <button className="mode-card" onClick={onSelectExhibition}>
               <div className="mode-icon">9</div>
               <div className="mode-name">Exhibition</div>
