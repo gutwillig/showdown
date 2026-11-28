@@ -44,11 +44,34 @@ function getPositionLabel(pos: FieldPosition): string {
   return pos;
 }
 
+type PositionFilter = 'ALL' | 'C' | '1B' | '2B' | 'SS' | '3B' | 'OF' | 'DH';
+const POSITION_FILTERS: { value: PositionFilter; label: string }[] = [
+  { value: 'ALL', label: 'All' },
+  { value: 'C', label: 'C' },
+  { value: '1B', label: '1B' },
+  { value: '2B', label: '2B' },
+  { value: 'SS', label: 'SS' },
+  { value: '3B', label: '3B' },
+  { value: 'OF', label: 'OF' },
+  { value: 'DH', label: 'DH' },
+];
+
+// Check if hitter matches position filter
+function matchesPositionFilter(hitter: HitterCard, filter: PositionFilter): boolean {
+  if (filter === 'ALL') return true;
+  const positions = hitter.positions && hitter.positions.length > 0 ? hitter.positions : ['DH'];
+  if (filter === 'OF') {
+    return positions.some(p => ['LF', 'CF', 'RF', 'OF'].includes(p));
+  }
+  return positions.includes(filter);
+}
+
 export function DraftRoster({ cards, onSubmit, onSurpriseMe }: DraftRosterProps) {
   const [selectedPitcher, setSelectedPitcher] = useState<PitcherCard | null>(null);
   const [selectedHitters, setSelectedHitters] = useState<{ hitter: HitterCard; position: FieldPosition }[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [teamFilter, setTeamFilter] = useState<string>('');
+  const [positionFilter, setPositionFilter] = useState<PositionFilter>('ALL');
   const [sortBy, setSortBy] = useState<'rating' | 'name' | 'power'>('rating');
   const [draftTab, setDraftTab] = useState<'pitcher' | 'hitters'>('pitcher');
 
@@ -97,11 +120,15 @@ export function DraftRoster({ cards, onSubmit, onSurpriseMe }: DraftRosterProps)
   const filteredHitters = useMemo(() => {
     const q = searchTerm.toLowerCase();
     return cards.hitters
-      .filter(h => h.name.toLowerCase().includes(q) && (!teamFilter || h.team === teamFilter))
+      .filter(h =>
+        h.name.toLowerCase().includes(q) &&
+        (!teamFilter || h.team === teamFilter) &&
+        matchesPositionFilter(h, positionFilter)
+      )
       .sort((a, b) => sortBy === 'name' ? a.name.localeCompare(b.name)
         : sortBy === 'power' ? b.realStats.hr - a.realStats.hr
         : b.onBase - a.onBase || b.realStats.obp - a.realStats.obp);
-  }, [cards.hitters, searchTerm, teamFilter, sortBy]);
+  }, [cards.hitters, searchTerm, teamFilter, positionFilter, sortBy]);
 
   const handleSelectPitcher = (pitcher: PitcherCard) => {
     setSelectedPitcher(pitcher);
@@ -190,6 +217,55 @@ export function DraftRoster({ cards, onSubmit, onSurpriseMe }: DraftRosterProps)
               Lineup <em>{selectedHitters.length}/9</em>
             </button>
           </div>
+
+          {draftTab === 'hitters' && (
+            <div className="position-filters" style={{
+              display: 'flex',
+              gap: '0.35rem',
+              marginBottom: '0.75rem',
+              flexWrap: 'wrap'
+            }}>
+              {POSITION_FILTERS.map(f => {
+                // Check if this position is already filled
+                const isFilled = f.value !== 'ALL' && (
+                  f.value === 'OF'
+                    ? filledPositions.has('OF1') && filledPositions.has('OF2') && filledPositions.has('OF3')
+                    : filledPositions.has(f.value as FieldPosition)
+                );
+                return (
+                  <button
+                    key={f.value}
+                    onClick={() => setPositionFilter(f.value)}
+                    style={{
+                      padding: '0.4rem 0.75rem',
+                      borderRadius: '6px',
+                      border: 'none',
+                      fontFamily: 'var(--font-display)',
+                      fontSize: '0.85rem',
+                      letterSpacing: '0.08em',
+                      textTransform: 'uppercase',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s',
+                      background: positionFilter === f.value
+                        ? 'var(--clay)'
+                        : isFilled
+                          ? 'rgba(79, 122, 87, 0.3)'
+                          : 'rgba(239,230,208,0.08)',
+                      color: positionFilter === f.value
+                        ? '#FBF4E6'
+                        : isFilled
+                          ? 'var(--text-secondary)'
+                          : 'var(--cream)',
+                      textDecoration: isFilled ? 'line-through' : 'none'
+                    }}
+                  >
+                    {f.label}
+                    {isFilled && ' ✓'}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           <div className="pool-filters">
             <label className="search">
